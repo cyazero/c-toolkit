@@ -11,7 +11,7 @@ import java.util.*;
  * Created on 2025/07/01
  */
 public class ToolRegistry {
-    private static final Map<String, ToolExecutor> toolMap = new HashMap<>();
+    private static final Map<String, ToolExecutor> toolMap = new TreeMap<>();
     private static final Map<String, ToolInfo> toolInfoMap = new HashMap<>();
 
     /**

@@ -1,79 +1,67 @@
 package org.example.tools;
 
 import org.example.annotation.Tool;
-import org.example.annotation.ToolMethod;
 
+import java.time.DateTimeException;
+import java.time.Instant;
 import java.time.LocalDateTime;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
-import java.time.format.DateTimeParseException;
 import java.util.Map;
 
-/**
- * Created on 2025/08/26
- */
-@Tool(
-        command = "timestamp",
-        name = "时间戳日期互转",
-        description = "时间戳日期互转",
-        parameters = {"date:日期(yyyy-MM-dd HH:mm:ss)默认当前时间", "timestamp:毫秒时间戳"}
-)
+@Tool(command = "timestamp", name = "时间戳日期与时区转换", description = "日期与秒、毫秒时间戳互转",
+        parameters = {"date:日期 yyyy-MM-dd HH:mm:ss（默认当前时间）", "timestamp:秒或毫秒时间戳，优先于日期",
+                "unit:auto 自动识别（默认）、s 秒、ms 毫秒", "fromZone:日期来源时区，默认系统时区",
+                "toZone:输出时区，如 UTC、Asia/Shanghai、+08:00，默认系统时区"})
 public class TimestampTool {
+    private static final DateTimeFormatter FORMATTER = DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
 
-    // 定义日期格式
-    private static final DateTimeFormatter FORMATTER =
-            DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm:ss");
-
-    @ToolMethod
-    public String execute(Map<String, String> parameters) {
-        String date = parameters.get("date");
-        String timestamp = parameters.get("timestamp");
-        if (timestamp != null && !timestamp.isEmpty()) {
-            return timestampToDate(timestamp);
-        } else {
-            return dateToTimestamp(date);
+    public String execute(Map<String, String> params) {
+        try {
+            String date = params.getOrDefault("date", "");
+            String timestamp = params.getOrDefault("timestamp", "");
+            String unit = params.getOrDefault("unit", "auto");
+            Instant instant;
+            if (!timestamp.isEmpty()) {
+                instant = parseTimestamp(timestamp, unit);
+            } else if (date.isEmpty()) {
+                instant = Instant.now();
+            } else {
+                instant = LocalDateTime.parse(date, FORMATTER).atZone(zone(params.get("fromZone"))).toInstant();
+            }
+            return render(instant, zone(params.get("toZone")));
+        } catch (DateTimeException | NumberFormatException | ArithmeticException e) {
+            return "错误: 请检查日期、时间戳和时区，" + e.getMessage();
         }
     }
 
-
-    /**
-     * 将日期字符串转换为毫秒时间戳字符串
-     * @param dateString 日期字符串，格式为"yyyy-MM-dd HH:mm:ss"
-     * @return 毫秒时间戳字符串
-     * @throws DateTimeParseException 如果日期格式不正确
-     */
-    public static String dateToTimestamp(String dateString) throws DateTimeParseException {
-        LocalDateTime dateTime;
-        if (dateString == null || dateString.isEmpty()) {
-            dateTime = LocalDateTime.now();
-        } else {
-            // 解析日期字符串
-            dateTime = LocalDateTime.parse(dateString, FORMATTER);
-        }
-        // 转换为毫秒时间戳
-        long timestamp = dateTime.atZone(ZoneId.systemDefault()).toInstant().toEpochMilli();
-
-        // 返回字符串形式的毫秒时间戳
-        return dateTime.format(FORMATTER) + "\n" + timestamp;
+    private static ZoneId zone(String id) {
+        return id == null || id.trim().isEmpty() ? ZoneId.systemDefault() : ZoneId.of(id.trim());
     }
 
-    /**
-     * 将毫秒时间戳字符串转换为日期字符串
-     * @param timestampString 毫秒时间戳字符串
-     * @return 日期字符串，格式为"yyyy-MM-dd HH:mm:ss"
-     * @throws NumberFormatException 如果时间戳格式不正确
-     */
-    public static String timestampToDate(String timestampString) throws NumberFormatException {
-        // 解析时间戳字符串为long类型
-        long timestamp = Long.parseLong(timestampString);
+    private static Instant parseTimestamp(String text, String unit) {
+        long value = Long.parseLong(text);
+        switch (unit) {
+            case "":
+            case "auto":
+                return text.matches("[+-]?[0-9]{1,10}") ? Instant.ofEpochSecond(value) : Instant.ofEpochMilli(value);
+            case "s": return Instant.ofEpochSecond(value);
+            case "ms": return Instant.ofEpochMilli(value);
+            default: throw new DateTimeException("unit 仅支持 auto、s、ms");
+        }
+    }
 
-        // 转换为LocalDateTime
-        LocalDateTime dateTime = LocalDateTime.ofInstant(
-                java.time.Instant.ofEpochMilli(timestamp),
-                ZoneId.systemDefault()
-        );
+    private static String render(Instant instant, ZoneId zone) {
+        return FORMATTER.format(instant.atZone(zone)) + "\n" + instant.toEpochMilli();
+    }
 
-        // 格式化为日期字符串
-        return dateTime.format(FORMATTER) + "\n" + timestamp;
+    public static String dateToTimestamp(String dateString) {
+        Instant instant = dateString == null || dateString.isEmpty() ? Instant.now()
+                : LocalDateTime.parse(dateString, FORMATTER).atZone(ZoneId.systemDefault()).toInstant();
+        return render(instant, ZoneId.systemDefault());
+    }
+
+    public static String timestampToDate(String timestampString) {
+        return render(Instant.ofEpochMilli(Long.parseLong(timestampString)), ZoneId.systemDefault());
     }
 }

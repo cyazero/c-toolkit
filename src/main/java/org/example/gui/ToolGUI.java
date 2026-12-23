@@ -1,5 +1,7 @@
 package org.example.gui;
 
+import com.formdev.flatlaf.FlatDarkLaf;
+import com.formdev.flatlaf.FlatLightLaf;
 import org.example.core.ToolRegistry;
 import org.example.core.ToolRegistry.ToolInfo;
 
@@ -10,9 +12,15 @@ import javax.swing.text.StyleConstants;
 import javax.swing.text.StyledDocument;
 import java.awt.*;
 import java.awt.event.ActionEvent;
-import java.util.HashMap;
+import java.awt.datatransfer.StringSelection;
+import java.awt.event.KeyEvent;
+import java.awt.event.InputEvent;
+import java.util.LinkedHashMap;
+import java.util.Locale;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
+import javax.swing.text.JTextComponent;
 import java.util.Map;
-import java.util.Set;
 
 /**
  * 工具包图形界面
@@ -23,9 +31,14 @@ public class ToolGUI extends JFrame {
     private final JList<String> toolList;
     private final DefaultListModel<String> listModel;
     private final JTextPane resultPane;
-    private final Map<String, JTextField> inputFields = new HashMap<>();
+    private final Map<String, JTextComponent> inputFields = new LinkedHashMap<>();
+    private String activeTool;
+    private final JTextField search = new JTextField();
+    private final Map<String, String> actionLabels = new LinkedHashMap<>();
+    private final JComboBox<String> actions = new JComboBox<>();
+    private final Map<String, JPanel> rows = new LinkedHashMap<>();
     private final JPanel inputPanel;
-    private final Map<String, String> commandMap = new HashMap<>();
+    private final Map<String, String> commandMap = new LinkedHashMap<>();
     private final JSplitPane rightSplitPane;
 
     // 字体定义（带回退机制）
@@ -73,7 +86,18 @@ public class ToolGUI extends JFrame {
 
         JScrollPane listScrollPane = new JScrollPane(toolList);
         listScrollPane.setBorder(BorderFactory.createTitledBorder("工具列表"));
-        mainSplitPane.setLeftComponent(listScrollPane);
+        JPanel sidebar = new JPanel(new BorderLayout(0, 6));
+        sidebar.setBorder(BorderFactory.createEmptyBorder(8, 6, 6, 4));
+        search.putClientProperty("JTextField.placeholderText", "搜索名称、命令或功能");
+        search.putClientProperty("JTextField.showClearButton", true);
+        search.getDocument().addDocumentListener(new DocumentListener() {
+            public void insertUpdate(DocumentEvent e) { filterTools(); }
+            public void removeUpdate(DocumentEvent e) { filterTools(); }
+            public void changedUpdate(DocumentEvent e) { filterTools(); }
+        });
+        sidebar.add(search, BorderLayout.NORTH);
+        sidebar.add(listScrollPane, BorderLayout.CENTER);
+        mainSplitPane.setLeftComponent(sidebar);
 
         // 右侧内容面板
         rightSplitPane = new JSplitPane(JSplitPane.VERTICAL_SPLIT);
@@ -101,7 +125,40 @@ public class ToolGUI extends JFrame {
         // 按钮面板
         JPanel buttonPanel = new JPanel(new FlowLayout(FlowLayout.RIGHT));
         buttonPanel.setBorder(BorderFactory.createEmptyBorder(5, 5, 5, 5));
+        JCheckBox dark = new JCheckBox("深色模式");
+        dark.addActionListener(e -> {
+            if (dark.isSelected()) FlatDarkLaf.setup();
+            else FlatLightLaf.setup();
+            SwingUtilities.updateComponentTreeUI(this);
+        });
+        JButton copy = new JButton("复制结果");
+        copy.addActionListener(e -> {
+            if (resultPane.getDocument().getLength() == 0) return;
+            StringSelection data = new StringSelection(resultPane.getText());
+            Toolkit.getDefaultToolkit().getSystemClipboard().setContents(data, null);
+            copy.setText("已复制");
+            Timer reset = new Timer(1200, event -> copy.setText("复制结果"));
+            reset.setRepeats(false);
+            reset.start();
+        });
+        int menu = Toolkit.getDefaultToolkit().getMenuShortcutKeyMask();
+        bind("search", KeyEvent.VK_F, menu, () -> {
+            search.requestFocusInWindow();
+            search.selectAll();
+        });
+        bind("execute", KeyEvent.VK_ENTER, menu, executeButton::doClick);
+        bind("copy", KeyEvent.VK_C, menu | InputEvent.SHIFT_MASK, copy::doClick);
+        buttonPanel.add(dark);
+        buttonPanel.add(copy);
         buttonPanel.add(executeButton);
+        actions.setRenderer(new DefaultListCellRenderer() {
+            @Override
+            public Component getListCellRendererComponent(JList<?> list, Object value, int index,
+                                                           boolean selected, boolean focus) {
+                return super.getListCellRendererComponent(list, actionLabels.get(value), index, selected, focus);
+            }
+        });
+        actions.addActionListener(e -> updateRows());
 
         // 参数区域容器
         JPanel paramContainer = new JPanel(new BorderLayout());
@@ -166,35 +223,64 @@ public class ToolGUI extends JFrame {
         return new Font(Font.SANS_SERIF, style, size);
     }
 
-    private void initializeToolList() {
-        Set<String> commands = ToolRegistry.getAllToolCommands();
-        for (String command : commands) {
-            ToolInfo info = ToolRegistry.getToolInfo(command);
-            if (info != null) {
-                String displayName = info.name + " (" + command + ")";
-                listModel.addElement(displayName);
-                commandMap.put(displayName, command);
-            }
-        }
+    private void bind(String name, int key, int modifiers, Runnable task) {
+        JRootPane root = getRootPane();
+        root.getInputMap(JComponent.WHEN_IN_FOCUSED_WINDOW).put(KeyStroke.getKeyStroke(key, modifiers), name);
+        root.getActionMap().put(name, new AbstractAction() {
+            public void actionPerformed(ActionEvent e) { task.run(); }
+        });
+    }
 
-        if (!listModel.isEmpty()) {
-            toolList.setSelectedIndex(0);
+    private void initializeToolList() {
+        for (String command : ToolRegistry.getAllToolCommands()) {
+            ToolInfo info = ToolRegistry.getToolInfo(command);
+            commandMap.put(info.name + " (" + command + ")", command);
         }
+        filterTools();
+    }
+
+    private void filterTools() {
+        String query = search.getText().trim().toLowerCase(Locale.ROOT);
+        String selected = toolList.getSelectedValue();
+        toolList.setValueIsAdjusting(true);
+        listModel.clear();
+        commandMap.forEach((label, command) -> {
+            String words = label + " " + ToolRegistry.getToolInfo(command).description;
+            if (words.toLowerCase(Locale.ROOT).contains(query)) listModel.addElement(label);
+        });
+        if (listModel.contains(selected)) toolList.setSelectedValue(selected, true);
+        else if (!listModel.isEmpty()) toolList.setSelectedIndex(0);
+        toolList.setValueIsAdjusting(false);
+    }
+
+    private void updateRows() {
+        Object action = actions.getSelectedItem();
+        rows.forEach((key, row) -> {
+            if ("other".equals(key)) row.setVisible("diff".equals(action));
+            if ("find".equals(key) || "replacement".equals(key)) {
+                row.setVisible("replace".equals(action) || "batch".equals(action));
+            }
+        });
+        inputPanel.revalidate();
+        inputPanel.repaint();
     }
 
     private void onToolSelected() {
-        // 清除旧输入字段
+        String selected = toolList.getSelectedValue();
+        String command = commandMap.get(selected);
+        if (command != null && command.equals(activeTool)) return;
+        activeTool = command;
         inputPanel.removeAll();
         inputFields.clear();
-
-        String selected = toolList.getSelectedValue();
-        if (selected == null) return;
-
-        String command = commandMap.get(selected);
-        if (command == null) return;
-
+        rows.clear();
+        actions.removeAllItems();
+        actionLabels.clear();
+        if (command == null) {
+            inputPanel.add(new JLabel("没有匹配的工具"));
+            updateRows();
+            return;
+        }
         ToolInfo info = ToolRegistry.getToolInfo(command);
-        if (info == null) return;
 
         // 创建参数输入字段，包含完整描述
         for (String param : info.parameters) {
@@ -222,12 +308,35 @@ public class ToolGUI extends JFrame {
             gbc.weightx = 1.0;
             gbc.fill = GridBagConstraints.HORIZONTAL;
             gbc.insets = new Insets(0, 0, 2, 0);
-            JTextField textField = new JTextField();
-            textField.setPreferredSize(new Dimension(200, 25));
-            textField.setMinimumSize(new Dimension(150, 25));
-            textField.setFont(yaheiFont); // 输入框使用yahei
-            textField.setToolTipText(paramDesc);
-            paramPanel.add(textField, gbc);
+            if ("action".equals(paramName) && command.matches("json|url|text|sql")) {
+                // 操作说明中的每一项以命令值开头。
+                for (String choice : paramDesc.split("、")) {
+                    String key = choice.split(" ", 2)[0];
+                    actionLabels.put(key, choice);
+                    actions.addItem(key);
+                }
+                paramDesc = "";
+                paramPanel.add(actions, gbc);
+            } else {
+                boolean multiline = "input".equals(paramName) || "other".equals(paramName)
+                        || "find".equals(paramName) || "replacement".equals(paramName);
+                JTextComponent field;
+                if (multiline) {
+                    int height = "find".equals(paramName) || "replacement".equals(paramName) ? 2 : 6;
+                    JTextArea area = new JTextArea(height, 20);
+                    area.setLineWrap(true);
+                    field = area;
+                    paramPanel.setMaximumSize(new Dimension(Integer.MAX_VALUE, 180));
+                    paramPanel.add(new JScrollPane(area), gbc);
+                } else {
+                    field = new JTextField(20);
+                    paramPanel.add(field, gbc);
+                }
+                field.setFont(yaheiFont);
+                field.setToolTipText(paramDesc);
+                inputFields.put(paramName, field);
+            }
+            rows.put(paramName, paramPanel);
 
             // 参数描述
             if (!paramDesc.isEmpty()) {
@@ -242,9 +351,9 @@ public class ToolGUI extends JFrame {
                 descArea.setEditable(false);
                 descArea.setLineWrap(true);
                 descArea.setWrapStyleWord(true);
-                descArea.setBackground(paramPanel.getBackground());
+                descArea.setOpaque(false);
                 descArea.setFont(yaheiSmallFont);
-                descArea.setForeground(Color.GRAY);
+
                 descArea.setBorder(BorderFactory.createEmptyBorder(2, 0, 5, 0));
                 descArea.setFocusable(false);
 
@@ -253,8 +362,6 @@ public class ToolGUI extends JFrame {
 
             inputPanel.add(paramPanel);
             inputPanel.add(Box.createVerticalStrut(5));
-
-            inputFields.put(paramName, textField);
         }
 
         // 如果没有参数，显示提示
@@ -269,12 +376,10 @@ public class ToolGUI extends JFrame {
         // 添加弹性空间使内容靠上
         inputPanel.add(Box.createVerticalGlue());
 
-        // 更新UI
-        inputPanel.revalidate();
-        inputPanel.repaint();
+        updateRows();
 
         // 调整分割条位置
-        SwingUtilities.invokeLater(() -> rightSplitPane.setDividerLocation(0.4));
+        SwingUtilities.invokeLater(() -> rightSplitPane.setDividerLocation(actions.getItemCount() > 0 ? 0.62 : 0.4));
     }
 
     private void executeTool(ActionEvent e) {
@@ -294,16 +399,18 @@ public class ToolGUI extends JFrame {
         }
 
         // 收集参数
-        Map<String, String> params = new HashMap<>();
-        for (Map.Entry<String, JTextField> entry : inputFields.entrySet()) {
+        Map<String, String> params = new LinkedHashMap<>();
+        for (Map.Entry<String, JTextComponent> entry : inputFields.entrySet()) {
             params.put(entry.getKey(), entry.getValue().getText());
         }
+
+        if (actions.getSelectedItem() != null) params.put("action", (String) actions.getSelectedItem());
 
         // 执行工具
         try {
             // 不再显示"执行中..."提示，直接显示结果
             String result = ToolRegistry.executeTool(command, params);
-            appendToResultPane(result, Color.BLACK, null); // 使用智能字体选择
+            appendToResultPane(result, null, actions.getItemCount() > 0 ? yaheiFont : null);
         } catch (Exception ex) {
             appendToResultPane("执行错误: " + ex.getMessage(), Color.RED, yaheiFont);
             ex.printStackTrace();
@@ -323,7 +430,7 @@ public class ToolGUI extends JFrame {
 
             // 创建样式
             Style style = resultPane.addStyle("CustomStyle", null);
-            StyleConstants.setForeground(style, color);
+            if (color != null) StyleConstants.setForeground(style, color);
 
             // 如果指定了字体，直接使用
             if (specificFont != null) {
@@ -401,7 +508,7 @@ public class ToolGUI extends JFrame {
         ToolGUI gui = new ToolGUI(false);
         gui.selectCommand(command);
 
-        Map<String, String> paramsMap = new HashMap<>();
+        Map<String, String> paramsMap = new LinkedHashMap<>();
         for (String param : params) {
             String[] parts = param.split("=", 2);
             if (parts.length == 2) {
@@ -433,23 +540,20 @@ public class ToolGUI extends JFrame {
     private String executeToolInternal(String command, Map<String, String> params) {
         clearResultPane();
 
-        for (Map.Entry<String, JTextField> entry : inputFields.entrySet()) {
+        for (Map.Entry<String, JTextComponent> entry : inputFields.entrySet()) {
             if (params.containsKey(entry.getKey())) {
                 entry.getValue().setText(params.get(entry.getKey()));
             }
         }
 
+        if (params.containsKey("action")) actions.setSelectedItem(params.get("action"));
         String result = ToolRegistry.executeTool(command, params);
-        appendToResultPane(result, Color.BLACK, null);
+        appendToResultPane(result, null, null);
         return result;
     }
 
     public static void main(String[] args) {
-        try {
-            UIManager.setLookAndFeel(UIManager.getSystemLookAndFeelClassName());
-        } catch (Exception e) {
-            e.printStackTrace();
-        }
+        FlatLightLaf.setup();
 
         SwingUtilities.invokeLater(() -> {
             ToolGUI gui = new ToolGUI();
